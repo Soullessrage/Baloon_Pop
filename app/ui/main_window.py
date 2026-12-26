@@ -14,6 +14,8 @@ import webbrowser
 from pathlib import Path
 
 from game.plane_game import POWER_UP_CATALOG, PlaneGame
+from game.hangar import PARTS, COLORS, BRANCHES, credits, aircraft
+from game.skybound import ENEMIES, BOSSES
 from services.updater import GitHubUpdater
 from ui.contact_window import EMAIL, GITHUB_URL, WEBSITE_URL
 
@@ -63,6 +65,9 @@ class MainWindow:
             self._stats.record_boss_defeated,
             self._record_score,
         )
+        self._game.parts = self._stats.parts
+        self.selected = "Bore"
+        self.page = 0
 
         self.canvas.bind("<Configure>", self._on_canvas_configure)
         self.root.bind("<KeyPress>", self._on_key_press)
@@ -92,13 +97,14 @@ class MainWindow:
             self.canvas.create_rectangle(0, y, width, y + strip_height, fill=color, outline="")
 
         title, subtitle = {
-            "menu": ("BALLOON POP", "A PLANE GAME"),
+            "hangar": ("HANGAR", "SELECT A PART TO PREVIEW IT"),
+            "menu": ("BALLOON POP", "SKYBOUND   /   13 BOSSES   +   25 BALLOONS"),
             "settings": ("SETTINGS", "CUSTOMIZE YOUR FLIGHT"),
             "controls": ("CONTROLS", "CHOOSE HOW TO FLY"),
             "guide": ("FLIGHT GUIDE", "POWER-UPS AND BOSSES"),
             "scores": ("ARCADE RECORDS", "BEST BOSS AND ENDLESS RUNS"),
             "contact": ("SAY HELLO", "CONTACT AND PROJECT LINKS"),
-        }.get(self._screen, ("BALLOON POP", "A PLANE GAME"))
+        }.get(self._screen, ("BALLOON POP", "SKYBOUND   /   13 BOSSES   +   25 BALLOONS"))
         center_x = width / 2
         self.canvas.create_text(center_x, max(36, height * 0.10), text=title, fill="#354356",
                                 font=("Courier New", 23, "bold"))
@@ -113,6 +119,8 @@ class MainWindow:
 
         if self._screen == "menu":
             self._draw_home_page(width, height)
+        elif self._screen == "hangar":
+            self._draw_hangar(width, height)
         elif self._screen == "settings":
             self._draw_settings_page(width, height)
         elif self._screen == "controls":
@@ -136,7 +144,8 @@ class MainWindow:
             (right_x, "GUIDE & RECORDS", "#f6d9e8", self._open_book),
             (left_x, "CONTACT", "#f7edbe", self._open_contact),
             (right_x, "BUY ME A COFFEE", "#f7edbe", self._buy_coffee),
-            (center_x, "UPDATE", "#f5c99b", self._update_app),
+            (left_x, "HANGAR", "#8de0c6", lambda: self._navigate("hangar")),
+            (right_x, "UPDATE", "#f5c99b", self._update_app),
         )
         first_y = max(height * 0.29, 165)
         for index, (x, label, color, action) in enumerate(items):
@@ -177,69 +186,97 @@ class MainWindow:
         self._draw_back_button(width, height)
 
     def _draw_guide_page(self, width, height):
-        x, y = max(42, width * 0.12), 145
-        text_width = width - 2 * x
-        self.canvas.create_text(
-            x, y, anchor="nw", text="HOW TO PLAY",
-            fill="#354356", font=("Courier New", 9, "bold"),
-        )
-        y += 18
-        self.canvas.create_text(
-            x, y, anchor="nw", width=text_width,
-            text="Fly with WASD or the arrow keys. Shooting is automatic. Space clears all "
-                 "non-boss balloons when the blue special bar is full.",
-            fill="#354356", font=("Courier New", 8),
-        )
-        y += 34
-        self.canvas.create_text(
-            x, y, anchor="nw", text="BALLOON TYPES",
-            fill="#354356", font=("Courier New", 9, "bold"),
-        )
-        y += 18
-        for description in (
-            "Metal: armored plates; takes 3 hits.",
-            "Wiggly: animal-shaped and smoothly drifts up and down.",
-            "Target: safe to fly through; shoot it to pop it.",
-        ):
-            self.canvas.create_text(x, y, anchor="nw", text=description,
-                                    fill="#354356", font=("Courier New", 8))
-            y += 18
-        y += 3
-        self.canvas.create_text(
-            x, y, anchor="nw", text="POWER-UPS",
-            fill="#354356", font=("Courier New", 9, "bold"),
-        )
-        y += 18
-        for power_up in POWER_UP_CATALOG:
-            self.canvas.create_oval(x, y - 6, x + 12, y + 6, fill=power_up.color, outline="#ffffff", width=2)
-            duration = f" ({power_up.duration:g}s)" if power_up.duration is not None else " (permanent)"
-            self.canvas.create_text(x + 24, y, anchor="w",
-                                    text=f"{power_up.name} - {power_up.description}{duration}",
-                                    fill="#354356", font=("Courier New", 8))
-            y += 17
-        y += 3
-        self.canvas.create_text(
-            x, y, anchor="nw", text="BOSSES",
-            fill="#354356", font=("Courier New", 9, "bold"),
-        )
-        y += 18
-        boss_descriptions = (
-            "Heavy: fires large, two-hit balloons. Fast: jolts around and sends homing balloons.",
-            "Battle: combines both attacks. Defeat it to unlock endless mode.",
-        )
-        for index, description in enumerate(boss_descriptions):
-            self.canvas.create_text(x, y, anchor="nw", width=text_width,
-                                    text=description, fill="#354356", font=("Courier New", 8))
-            y += 19
-        self.canvas.create_text(
-            x, y, anchor="nw", width=text_width,
-            text="Popped balloons may drop power-ups. Boss score bonuses fall with fight time.",
-            fill="#607386", font=("Courier New", 8),
-        )
+        pages = [
+            ("FLIGHT SCHOOL", [
+                "Move with WASD or arrows. Fire is automatic. Esc pauses.",
+                "Space clears non-boss balloons at 100% charge.",
+                "Missed enemies cost 1 HP. Dodge or shoot boss ammunition.",
+                "Metal takes three hits. Wiggly sways. Target is safe on contact.",
+                "After 15 pops, face 13 bosses. Victories restore 1 HP.",
+                "Gold rings block shots. Red boss eyes warn of an attack.",
+                "Earn 1 credit per pop and 18 per boss. Spend them in Hangar.",
+                "Install parts from left to right. Final parts need a second branch.",
+            ]),
+            ("POWER-UPS", [f"{u.name}   {u.description}" + (f"  {u.duration:g}s" if u.duration else "")
+                            for u in POWER_UP_CATALOG]),
+        ]
+        for tier in range(1,6):
+            pages.append((f"ENEMIES   /   TIER {tier}", [
+                f"[{s.mark}]  {name.title()}   {s.hp} HP    {s.ability}"
+                for name,s in ENEMIES.items() if s.tier == tier]))
+        for start in (0,7):
+            pages.append(("BOSSES", [f"{i+1}. {name.title()}   {s.hp} HP    {s.ability}"
+                for i,(name,s) in enumerate(BOSSES.items()) if start <= i < start+7]))
+        def turn(step):
+            self.page = (self.page + step) % len(pages)
+            self._draw_menu()
+        title, rows = pages[self.page]
+        self.canvas.create_text(width/2,133,text=f"{title}     {self.page+1}/{len(pages)}",
+                                font=("Courier New",11,"bold"),fill="#354356")
+        for i,row in enumerate(rows):
+            self.canvas.create_text(width/2,165+26*i,text=row,fill="#263a54",
+                                    font=("Courier New",9,"bold"))
+        for direction in (-1,1):
+            self._add_page_button(width/2+direction*100,height-136,175,38,
+                                  "NEXT" if direction>0 else "PREVIOUS","#c9e8fa",
+                                  lambda d=direction: turn(d),f"turn{direction}")
         self._add_page_button(width / 2 - 130, height - 82, 200, 44, "ARCADE RECORDS", "#d4e8fa",
                               lambda: self._navigate("scores"), "records")
         self._add_page_button(width / 2 + 130, height - 82, 200, 44, "BACK TO MENU", "#f2c5d4",
                               lambda: self._navigate("menu"), "back")
+
+    def _draw_hangar(self, w, h):
+        c = self.canvas
+        owned = self._stats.parts
+        item = PARTS[self.selected]
+        balance = self._stats.balance()
+        missing = [name for name in item.needs if name not in owned]
+        preview = owned | {item.name}
+        aircraft(c, w*.19, 151, preview, 1.8)
+        def label(x,y,text,size=10):
+            c.create_text(x,y,text=text,font=("Courier New",size,"bold"),fill="#263955")
+        label(w*.62,124,f"{balance} CR    /    {len(owned)} OF 30 INSTALLED")
+        label(w*.62,150,item.name.upper()+"   "+item.effect,9)
+        status = "Installed" if item.name in owned else f"{item.cost} CR"
+        if missing:
+            status += "   Requires " + " + ".join(missing)
+        elif balance < item.cost and item.name not in owned:
+            status += f"   Earn {item.cost-balance} more"
+        label(w*.62,175,status,9)
+
+        def select(name):
+            self.selected = name
+            self._draw_menu()
+
+        col_width = (w-120)/6
+        for i,part in enumerate(PARTS.values()):
+            row,col = divmod(i,6)
+            x = 100 + (col+.5)*col_width
+            y = 215 + row*(h-335)/5
+            if col == 0:
+                label(55,y,BRANCHES[row],9)
+            else:
+                c.create_line(x-col_width/2-5,y,x-col_width/2+5,y,width=3,fill="#738caa")
+            tag = "part-"+part.name
+            ready = owned.issuperset(part.needs)
+            color = COLORS[row] if part.name in owned else "#ffffff" if ready else "#ccd6e2"
+            c.create_rectangle(x-col_width/2+5,y-15,x+col_width/2-5,y+15,fill=color,
+                               outline="#263955" if part==item else "#8499b0",
+                               width=3 if part==item else 1,tags=tag)
+            c.create_text(x,y,text=part.name,font=("Courier New",9,"bold"),fill="#243757",tags=tag)
+            c.tag_bind(tag,"<Button-1>",lambda event,name=part.name: select(name))
+        def install():
+            try:
+                self._stats.install(item.name)
+            except OSError as error:
+                messagebox.showerror("Could not install",str(error),parent=self.root)
+            self._draw_menu()
+        available = not missing and balance>=item.cost and item.name not in owned
+        label(w/2,h-113,"Colored parts installed   /   White available   /   Gray locked",9)
+        self._add_page_button(w/2-120,h-82,210,44,"INSTALL" if available else status.split("   ")[0],
+                              "#94e6bd" if available else "#cad2de",install,"install")
+        self._add_page_button(w/2+120,h-82,210,44,"BACK TO MENU","#f2c5d4",
+                              lambda: self._navigate("menu"),"menu")
 
     def _draw_scores_page(self, width, height):
         center_x = width / 2
@@ -488,6 +525,7 @@ class StatsStore:
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path is not None else _default_stats_path()
         self._stats = {"balloons_popped": 0, "bosses_defeated": 0}
+        self.parts = set()
         self._high_scores: dict[str, list[dict[str, int | str]]] = {
             "boss_battle": [],
             "endless": [],
@@ -502,6 +540,18 @@ class StatsStore:
     def record_boss_defeated(self) -> None:
         self._stats["bosses_defeated"] += 1
         self._save()
+    def balance(self):
+        return credits(self._stats) - sum(PARTS[name].cost for name in self.parts)
+
+    def install(self, name):
+        part = PARTS[name]
+        if name in self.parts or not self.parts.issuperset(part.needs) or self.balance() < part.cost:
+            return False
+        self.parts.add(name)
+        if not self._save():
+            self.parts.remove(name)
+            raise OSError("Could not save upgrades.") from self._last_save_error
+        return True
 
     def snapshot(self) -> dict[str, int]:
         return dict(self._stats)
@@ -545,6 +595,9 @@ class StatsStore:
             value = data.get(key)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 self._stats[key] = value
+        saved = data.get("parts", [])
+        if isinstance(saved, list):
+            self.parts.update(key for key in PARTS if key in saved)
         raw_high_scores = data.get("high_scores")
         if not isinstance(raw_high_scores, dict):
             return
@@ -574,7 +627,7 @@ class StatsStore:
         temporary_path = self.path.with_suffix(".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            data = {**self._stats, "high_scores": self._high_scores}
+            data = {**self._stats, "high_scores": self._high_scores, "parts": sorted(self.parts)}
             temporary_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
             os.replace(temporary_path, self.path)
             self._last_save_error = None

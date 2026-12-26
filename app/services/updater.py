@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-GITHUB_ARCHIVE_URL = "https://api.github.com/repos/Soullessrage/Testing/zipball/main"
+GITHUB_ARCHIVE_URL = "https://api.github.com/repos/Soullessrage/Baloon_Pop/zipball/main"
 MAX_ARCHIVE_SIZE = 32 * 1024 * 1024
 MAX_EXTRACTED_SIZE = 32 * 1024 * 1024
 GITHUB_TOKEN_VARIABLES = ("RETRO_PASTEL_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
@@ -25,6 +25,9 @@ UPDATABLE_FILES = {
     PurePosixPath("Run_Pastel_Quest.command"),
     PurePosixPath("app/main.py"),
     PurePosixPath("app/game/plane_game.py"),
+    PurePosixPath("app/game/skybound.py"),
+    PurePosixPath("app/game/hangar.py"),
+    PurePosixPath("app/game/scenery.py"),
     PurePosixPath("app/ui/main_window.py"),
     PurePosixPath("app/ui/controls_window.py"),
     PurePosixPath("app/ui/settings_window.py"),
@@ -79,6 +82,8 @@ class GitHubUpdater:
 
             self.on_status("Validating downloaded files...")
             staged_files = self._stage_archive(archive_path, staged_root)
+            if not (staged_root / "app/game/skybound.py").is_file():
+                raise RuntimeError("This branch does not yet contain Skybound. Kept your installed version.")
             if not (staged_root / "app/main.py").is_file():
                 raise RuntimeError("The downloaded archive did not contain a valid app update.")
 

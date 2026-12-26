@@ -1,4 +1,4 @@
-# Balloon Pop
+# Balloon Pop Skybound
 
 A small desktop menu app with a pastel, 16-bit-inspired look. It uses Python's
 standard-library Tkinter toolkit; no pip packages or Git installation are required.
@@ -39,28 +39,39 @@ dialogue box as the plane flies in. Boss introductions use the same cutscene,
 gliding the plane back to the left-center while the boss enters; movement and
 shooting resume after the dialogue fades.
 
-Balloon spawns become more frequent over time. At 100 popped balloons the boss
-campaign begins. Defeat the Heavy Balloon, play for another minute, then defeat
-the Fast Balloon and play for a minute before the final Battle Balloon. A
-cutscene clears the screen and slides each boss in from the right; play and
-damage are disabled until the entrance ends. The final boss brings in a dark,
-stormy sky. Double and Triple Shot use 30-degree diagonals.
-Heavy bosses fire large balloons that take two hits to pop. Fast bosses jolt
-around and release balloons that chase the plane; the final boss mixes both
-attack styles and has 45 health. Bosses award a score bonus that decreases by
-one point per second (10 per second for the final boss), with a minimum of 10
-points.
-Defeating the final boss lets you save a boss-campaign high score or continue in
-endless mode.
+## Skybound campaign
 
-Popped balloons have a chance to drop power-ups. Double Shot, Triple Shot,
-Faster Shooting, and Plane Speed Up are timed effects. Double and Triple Shot
-fire diagonal V-patterns; Triple Shot also fires a straight center shot. The
-Heart pickup permanently heals one health, including above the starting maximum,
-so extra health acts as a shield. Collect drops by flying into them. Active
-timed effects are shown along the bottom of the screen and also change the
-plane's appearance. Endless-mode scores can be entered after game over. Both
-modes keep separate top-ten arcade records with three-letter initials.
+After 15 pops, fight 13 bosses with 17 seconds of regular flight between
+encounters. The new bosses are Breeze, Orbit, Bishop, Tide, Forge, Loom,
+Viper, Eclipse, Prism and Tempest. Battle remains the finale. A victory
+repairs one heart and awards a time-based bonus. Finish to unlock endless play.
+Red eyes warn of an attack. A gold ring means temporary protection.
+
+There are 25 balloon types across five difficulty tiers. Open Guide & Records
+and use Next to browse enemy markings, abilities, health and boss tactics.
+Tier increases after every third boss. Later encounters mix in earlier enemies.
+
+Drops now include Plasma (double damage), Barrier (damage immunity), Magnet
+(pickup attraction) and Battery (+40 charge). Double Shot keeps a forward
+shot and alternates the diagonal. Hearts can add up to three bonus HP before
+upgrades. Hostile ammunition gives 3 charge per pop, regular balloons give 10.
+
+## Hangar
+
+Select a part to preview it on the aircraft. Install unlocked parts left to
+right. Each branch ends in a part requiring another branch. Upgrades apply
+automatically on future flights. A new profile starts with 20 credits, enough
+for one starting part. Each lifetime pop adds one credit and each boss adds
+18. Previous records count. Purchases are permanent on this profile.
+
+- Guns add barrels, shot speed, fire rate, aim tolerance and a railgun volley.
+- Hull adds armor, health, hit recovery and one revival per flight.
+- Engine adds swept wings, higher speed and frost resistance.
+- Energy adds a luminous exhaust, faster charge and boss damage on special.
+- Support adds wing pods, wider pickup range, improved drops and boss repairs.
+
+Run tests with `python -m unittest discover -s tests -v`. For a repeatable
+automated balance check run `python tools/balance.py` from the project root.
 
 Open **Controls** from the main screen to switch movement between WASD and the
 arrow keys. Settings, controls, the flight guide, records, and contact details

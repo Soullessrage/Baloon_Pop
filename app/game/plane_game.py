@@ -7,20 +7,23 @@ import math
 import random
 import time
 import tkinter as tk
+from . import skybound, scenery
+from .hangar import aircraft
+from .skybound import BOSSES, ENEMIES
 
 
 PASTEL_BALLOON_COLORS = ("#f28fad", "#82c9e8", "#a8dba8", "#f5d76e", "#c5a3e8", "#f3ad7b")
 PLAYER_SPEED = 285
 SHOT_INTERVAL = 0.22
 REGULAR_SPAWN_START = 1.5
-REGULAR_SPAWN_MIN = 0.72
+REGULAR_SPAWN_MIN = 1.03
 REGULAR_SPAWN_RAMP = 0.006
-GAME_VERSION = "VER. 0.4"
-BOSS_SCORE_THRESHOLD = 100
-BOSS_INTERMISSION_DURATION = 60.0
-POWER_UP_DROP_CHANCE = 0.12
-POWER_UP_DROP_SPEED = 92
-BOSS_TYPES = ("heavy", "fast", "battle")
+GAME_VERSION = "VER. 1.0 SKYBOUND"
+BOSS_SCORE_THRESHOLD = 15
+BOSS_INTERMISSION_DURATION = 17.0
+POWER_UP_DROP_CHANCE = 0.18
+POWER_UP_DROP_SPEED = 105
+BOSS_TYPES = tuple(BOSSES)
 SHOT_SPEED = 470
 SHOT_SPREAD = math.pi / 6
 STARTING_HEALTH = 3
@@ -43,8 +46,12 @@ POWER_UP_CATALOG = (
     PowerUpDefinition("double_shot", "Double Shot", "Fire two shots at once.", 8.0, "#c5a3e8"),
     PowerUpDefinition("triple_shot", "Triple Shot", "Fire three shots at once.", 8.0, "#f3ad7b"),
     PowerUpDefinition("rapid_fire", "Faster Shooting", "Fire shots more frequently.", 8.0, "#f5d76e"),
-    PowerUpDefinition("extra_heart", "Heart", "Permanently heal 1 health; can build an overheal shield.", None, "#82c9e8"),
+    PowerUpDefinition("extra_heart", "Heart", "Restore 1 HP, including capped overheal.", None, "#82c9e8"),
     PowerUpDefinition("speed_boost", "Plane Speed Up", "Fly faster for a short time.", 8.0, "#a8dba8"),
+    PowerUpDefinition("barrier", "Barrier", "Blocks damage and misses.", 4.0, "#37c8b0"),
+    PowerUpDefinition("charge", "Battery", "Add 40% special charge.", None, "#8574de"),
+    PowerUpDefinition("plasma", "Plasma", "Deal double damage.", 6.0, "#db657c"),
+    PowerUpDefinition("tractor", "Magnet", "Pull nearby drops toward you.", 10.0, "#4392c6"),
 )
 POWER_UPS_BY_KEY = {power_up.key: power_up for power_up in POWER_UP_CATALOG}
 TIMED_POWER_UPS = tuple(power_up for power_up in POWER_UP_CATALOG if power_up.duration is not None)
@@ -57,14 +64,14 @@ class PowerUpSystem:
         self._remaining: dict[str, float] = {}
         self._permanent: set[str] = set()
 
-    def collect(self, key: str) -> None:
+    def collect(self, key: str, bonus=0) -> None:
         """Activate a catalogued effect; unknown keys fail explicitly."""
         if key in self._permanent:
             return
         duration = POWER_UPS_BY_KEY[key].duration
         if duration is None:
             raise ValueError(f"{key!r} is not a timed power-up.")
-        self._remaining[key] = duration
+        self._remaining[key] = duration + bonus
 
     def update(self, delta: float) -> None:
         """Advance timers and expire effects whose duration has elapsed."""
@@ -136,6 +143,10 @@ class Balloon:
     wiggle_phase: float = 0.0
     wiggle_speed: float = 0.0
     wiggle_amplitude: float = 0.0
+    age: float = 0
+    used: bool = False
+    guard: float = 0
+    origin: float = 0
 
 
 @dataclass
@@ -156,6 +167,7 @@ class Projectile:
     y: float
     velocity_x: float
     velocity_y: float
+    damage: int = 1
 
 
 @dataclass
@@ -176,6 +188,7 @@ class BossBalloon:
     attack_mode: str
     entering: bool = False
     entrance_start_x: float = 0.0
+    volley: int = 0
 
 
 class PlaneGame:
@@ -192,6 +205,9 @@ class PlaneGame:
     ):
         self.root = root
         self.canvas = canvas
+        self.parts = set()
+        self.chill = 0
+        self.bursts = []
         self.on_exit = on_exit
         self.on_balloon_popped = on_balloon_popped or (lambda: None)
         self.on_boss_defeated = on_boss_defeated or (lambda: None)
@@ -237,9 +253,12 @@ class PlaneGame:
         self._game_mode = mode
         self.developer_mode = bool(developer_mode)
         self.score = 0
-        self.health = STARTING_HEALTH
-        self.max_health = STARTING_HEALTH
-        self.special_charge = 0
+        self.health = self.max_health = STARTING_HEALTH + self.level("Plating", "Bulwark")
+        self.special_charge = 20 * self.level("Cell", "Arc")
+        self.revive = "Phoenix" in self.parts
+        self.volley = 0
+        self.chill = 0
+        self.bursts.clear()
         self.plane_x = max(60, self.canvas.winfo_width() * 0.14)
         self.plane_y = self.canvas.winfo_height() * 0.5
         self.balloons: list[Balloon] = []
@@ -254,6 +273,8 @@ class PlaneGame:
         self._boss_intermission_remaining = 0.0
         self._storm_amount = 0.0
         self.power_ups.clear()
+        if "Afterburn" in self.parts:
+            self.collect_power_up("speed_boost")
         self._held_keys.clear()
         self._spawn_in = 0.45
         self._last_shot = 0.0
@@ -320,16 +341,37 @@ class PlaneGame:
     def collect_power_up(self, key):
         """Apply an instant heal or activate a timed effect."""
         if key == "extra_heart":
-            self.health += 1
-            self.max_health += 1
+            cap = STARTING_HEALTH + self.level("Plating", "Bulwark", "Alloy") + 3
+            self.health = min(cap, self.health + 1)
+            self.max_health = max(self.max_health, self.health)
+        elif key == "charge":
+            self.special_charge = min(100, self.special_charge+40)
         else:
-            self.power_ups.collect(key)
+            bonus = self.level("Relay") + 4 * (key == "speed_boost" and "Vector" in self.parts)
+            self.power_ups.collect(key, bonus)
+
+    def level(self, *names):
+        return sum(name in self.parts for name in names)
+
+    def tier(self):
+        if self._game_mode == "endless":
+            return min(5, 1 + int(self._elapsed/40)) if self._boss_index < 12 else 5
+        return min(5, 1 + self._boss_index//3)
+
+    def _orb(self, x, y, angle, speed, color, hp=1, radius=10, seeking=False):
+        self.balloons.append(Balloon(x, y, radius, speed, 0, color, hostile=True,
+            health=hp, homing=seeking, velocity_x=speed*math.cos(angle),
+            velocity_y=speed*math.sin(angle), remaining_life=6))
 
     def _activate_special(self):
         if self.special_charge < SPECIAL_CHARGE_MAX:
             return False
         self.special_charge = 0
         self.balloons.clear()
+        if self._boss and "Nova" in self.parts:
+            self._boss.health -= 3
+            if self._boss.health <= 0:
+                self._defeat_boss()
         self.draw()
         return True
 
@@ -515,12 +557,15 @@ class PlaneGame:
             self._step_story_cinematic(delta)
             return
         self.power_ups.update(delta)
+        self.chill = max(0, self.chill-delta)
+        self.bursts = [(x,y,t+delta,color) for x,y,t,color in self.bursts if t < .28]
 
         horizontal = int("d" in self._held_keys) - int("a" in self._held_keys)
         vertical = int("s" in self._held_keys) - int("w" in self._held_keys)
         magnitude = math.hypot(horizontal, vertical)
         if magnitude:
             speed = PLAYER_SPEED * (1.45 if self.power_ups.is_active("speed_boost") else 1.0)
+            speed *= (1 + .06*self.level("Fins", "Turbine", "Jet")) * (.64 if self.chill else 1)
             self.plane_x += horizontal / magnitude * speed * delta
             self.plane_y += vertical / magnitude * speed * delta
         self.plane_x = max(26, min(self._width - 26, self.plane_x))
@@ -530,6 +575,7 @@ class PlaneGame:
         if self._last_shot <= 0:
             self._fire()
             self._last_shot = SHOT_INTERVAL * (0.45 if self.power_ups.is_active("rapid_fire") else 1.0)
+            self._last_shot *= 1 - .06*self.level("Loader", "Cycler")
 
         if self._boss is None:
             self._elapsed += delta
@@ -565,6 +611,9 @@ class PlaneGame:
 
         expired_balloons = []
         for balloon in self.balloons:
+            if balloon.kind in ENEMIES:
+                skybound.move(self, balloon, delta)
+                continue
             if balloon.remaining_life is not None:
                 balloon.remaining_life -= delta
                 if balloon.remaining_life <= 0:
@@ -595,6 +644,9 @@ class PlaneGame:
                 self.balloons.remove(balloon)
 
         for pickup in self.pickups:
+            if self.power_ups.is_active("tractor") and math.hypot(self.plane_x-pickup.x, self.plane_y-pickup.y) < 270:
+                pickup.x += (self.plane_x-pickup.x)*5*delta
+                pickup.y += (self.plane_y-pickup.y)*5*delta
             pickup.x -= POWER_UP_DROP_SPEED * delta
             pickup.phase += delta * 4
             pickup.y = max(55, min(self._height - 55, pickup.y + math.sin(pickup.phase) * 12 * delta))
@@ -630,6 +682,8 @@ class PlaneGame:
                 continue
             if math.hypot(balloon.x - self.plane_x, balloon.y - self.plane_y) < balloon.radius + player_radius:
                 self.balloons.remove(balloon)
+                if balloon.kind == "frost" and not self.power_ups.is_active("barrier"):
+                    self.chill = 1 if "Intake" in self.parts else 2
                 self._take_hit()
                 break
 
@@ -645,7 +699,7 @@ class PlaneGame:
             return
 
         for pickup in tuple(self.pickups):
-            if math.hypot(pickup.x - self.plane_x, pickup.y - self.plane_y) <= 29:
+            if math.hypot(pickup.x - self.plane_x, pickup.y - self.plane_y) <= 29 + 12*self.level("Beacon", "Tractor"):
                 self.collect_power_up(pickup.key)
                 self.pickups.remove(pickup)
 
@@ -654,17 +708,21 @@ class PlaneGame:
             for balloon in tuple(self.balloons):
                 if not balloon.indestructible and math.hypot(
                     balloon.x - projectile.x, balloon.y - projectile.y
-                ) <= balloon.radius + 4:
+                ) <= balloon.radius + 4 + 2*self.level("Scope"):
                     hit_balloon = balloon
                     break
             if hit_balloon is not None:
                 self.projectiles.remove(projectile)
-                hit_balloon.health -= 1
+                hit_balloon.health -= projectile.damage
                 if hit_balloon.health <= 0:
+                    self.bursts.append((hit_balloon.x, hit_balloon.y, 0, hit_balloon.color))
+                    if hit_balloon.kind == "twin":
+                        for angle in (math.pi-.45, math.pi+.45):
+                            self._orb(hit_balloon.x, hit_balloon.y, angle, 148, hit_balloon.color)
                     self.balloons.remove(hit_balloon)
                     self.special_charge = min(
                         SPECIAL_CHARGE_MAX,
-                        self.special_charge + SPECIAL_CHARGE_PER_BALLOON,
+                        self.special_charge + (3 if hit_balloon.hostile else SPECIAL_CHARGE_PER_BALLOON + self.level("Coil", "Dynamo")),
                     )
                     if not hit_balloon.hostile:
                         self._record_balloon_popped(hit_balloon.x, hit_balloon.y)
@@ -673,7 +731,7 @@ class PlaneGame:
             if self._boss is None:
                 continue
             if math.hypot(self._boss.x - projectile.x, self._boss.y - projectile.y) <= self._boss.radius:
-                self._boss.health -= 1
+                self._boss.health -= projectile.damage
                 self.projectiles.remove(projectile)
                 if self._boss.health <= 0:
                     self._defeat_boss()
@@ -682,19 +740,19 @@ class PlaneGame:
     def _record_balloon_popped(self, x, y):
         self.score += 1
         self.on_balloon_popped()
-        if random.random() < POWER_UP_DROP_CHANCE:
+        if random.random() < POWER_UP_DROP_CHANCE + .02*self.level("Cargo", "Supply"):
             key = random.choice(tuple(POWER_UPS_BY_KEY))
             self.pickups.append(PowerUpPickup(key, x, y, random.uniform(0, math.tau)))
 
     def _take_hit(self):
         if self._player_hit_cooldown > 0:
             return
+        self._player_hit_cooldown = 1.0 + .2*self.level("Lining", "Nanoskin")
         self._lose_life()
-        self._player_hit_cooldown = 1.0
 
     def _spawn_boss(self):
         kind = BOSS_TYPES[self._boss_index]
-        health = {"heavy": 12, "fast": 14, "battle": 45}[kind]
+        health = BOSSES[kind].hp
         target_x = self._width * 0.74
         boss_y = self._height * 0.5
         plane_target_x = max(60, self._width * 0.14)
@@ -704,11 +762,7 @@ class PlaneGame:
         self._held_keys.clear()
         self._dialogue_target_x = plane_target_x
         self._dialogue_target_y = self._height * 0.5
-        boss_dialogue = {
-            "heavy": "Oh no! That must be a boss! Seems pretty strong!",
-            "fast": "Another boss! It's quick, so stay sharp and keep moving!",
-            "battle": "It's the Battle Balloon! It's using every trick they've got. Take it down!",
-        }
+        briefing = f"{self._boss_index+1}/{len(BOSSES)}  {kind.upper()}! {BOSSES[kind].ability}"
         self._boss = BossBalloon(
             x=self._width + 90,
             y=boss_y,
@@ -725,7 +779,7 @@ class PlaneGame:
             entering=True,
             entrance_start_x=self._width + 90,
         )
-        self._begin_dialogue(boss_dialogue[kind])
+        self._begin_dialogue(briefing)
         self.state = "boss_entrance"
 
     def _update_boss(self, delta):
@@ -734,6 +788,14 @@ class PlaneGame:
             return
         boss.fight_time += delta
         if boss.entering:
+            return
+        if boss.kind not in {"heavy", "fast", "battle"}:
+            rank = self._boss_index
+            boss.x = self._width*(.74+.075*math.sin(boss.fight_time*(.52+.04*rank)))
+            boss.y = self._height*(.5+.15*math.sin(boss.fight_time*(.74+.053*rank)))
+            boss.attack_in -= delta
+            if boss.attack_in <= 0:
+                skybound.attack(self, boss)
             return
         if boss.kind in {"fast", "battle"}:
             boss.jump_in -= delta
@@ -765,7 +827,7 @@ class PlaneGame:
         if boss.attack_in <= 0:
             if boss.kind == "heavy" or (boss.kind == "battle" and boss.attack_mode == "heavy"):
                 self._spawn_heavy_attack(boss)
-                boss.attack_in = 1.15
+                boss.attack_in = 1.85
             else:
                 self._spawn_fast_attack(boss)
                 boss.attack_in = 2.4
@@ -817,6 +879,9 @@ class PlaneGame:
         bonus = max(10, base_score - int(boss.fight_time * score_loss_per_second))
         self.score += bonus
         self._boss = None
+        self.health = min(self.max_health, self.health + 1 + self.level("Hangar"))
+        self.special_charge = min(100, self.special_charge + 15*self.level("Flux"))
+        self.bursts.append((boss.x, boss.y, 0, BOSSES[boss.kind].color))
         self.on_boss_defeated()
         self.balloons = [balloon for balloon in self.balloons if not balloon.hostile]
         if boss.kind == "battle":
@@ -831,25 +896,31 @@ class PlaneGame:
         if self.power_ups.is_active("triple_shot"):
             shot_angles = (0, -SHOT_SPREAD, SHOT_SPREAD)
         elif self.power_ups.is_active("double_shot"):
-            shot_angles = (-SHOT_SPREAD, SHOT_SPREAD)
+            shot_angles = (0, SHOT_SPREAD if self.volley%2 else -SHOT_SPREAD)
         else:
             shot_angles = (0,)
+        self.volley += 1
+        speed = SHOT_SPEED * (1+.12*self.level("Bore", "Rifling"))
+        powered = self.power_ups.is_active("plasma") or ("Railgun" in self.parts and self.volley%6 == 0)
         for angle in shot_angles:
             self.projectiles.append(
                 Projectile(
                     self.plane_x + 21,
                     self.plane_y,
-                    SHOT_SPEED * math.cos(angle),
-                    SHOT_SPEED * math.sin(angle),
+                    speed * math.cos(angle),
+                    speed * math.sin(angle),
+                    damage=2 if powered else 1,
                 )
             )
 
     def _spawn_balloon(self):
-        kind = random.choices(
-            ("normal", "metal", "wiggly", "target"),
-            weights=(0.50, 0.18, 0.20, 0.12),
-            k=1,
-        )[0]
+        tier = self.tier()
+        pool = [name for name,spec in ENEMIES.items() if spec.tier <= tier]
+        if random.random() < .47 + tier*.07:
+            kind = random.choices(pool, weights=[1+ENEMIES[k].tier for k in pool])[0]
+        else:
+            kind = random.choices(("normal","metal","wiggly","target"), weights=(5,1,2,2))[0]
+        spec = ENEMIES.get(kind)
         radius = random.uniform(14, 21)
         y = random.uniform(82, max(83, self._height - 58))
         self.balloons.append(
@@ -857,10 +928,10 @@ class PlaneGame:
                 x=self._width + 24,
                 y=y,
                 radius=radius,
-                speed=random.uniform(100, 155),
+                speed=spec.speed if spec else random.uniform(100, 155),
                 drift=random.uniform(-18, 18),
-                color="#778a99" if kind == "metal" else random.choice(PASTEL_BALLOON_COLORS),
-                health=3 if kind == "metal" else 1,
+                origin=y, color=spec.color if spec else "#778a99" if kind == "metal" else random.choice(PASTEL_BALLOON_COLORS),
+                health=spec.hp if spec else 3 if kind == "metal" else 1,
                 kind=kind,
                 wiggle_center_y=y if kind == "wiggly" else None,
                 wiggle_phase=random.uniform(0, math.tau),
@@ -870,6 +941,13 @@ class PlaneGame:
         )
 
     def _lose_life(self):
+        if self.power_ups.is_active("barrier"):
+            return
+        if self.health == 1 and self.revive:
+            self.revive = False
+            self._player_hit_cooldown = 2
+            self.power_ups.collect("barrier")
+            return
         self.health = max(0, self.health - 1)
         if self.health == 0:
             self.state = "game_over"
@@ -883,6 +961,12 @@ class PlaneGame:
         self.canvas.delete("all")
         self._draw_sky()
         self._draw_hud()
+        for x,y,t,color in self.bursts:
+            for i in range(10):
+                a = math.tau*i/10
+                px, py = x+math.cos(a)*t*153, y+math.sin(a)*t*153
+                r = max(1, 4-t*11)
+                self.canvas.create_rectangle(px-r,py-r,px+r,py+r,fill=color,outline="#ffffff")
         for pickup in self.pickups:
             self._draw_power_up_pickup(pickup)
         for balloon in self.balloons:
@@ -890,12 +974,14 @@ class PlaneGame:
         if self._boss is not None:
             self._draw_boss()
         for projectile in self.projectiles:
+            self.canvas.create_line(projectile.x-18, projectile.y, projectile.x, projectile.y,
+                                    fill="#ef6684" if projectile.damage>1 else "#32bada", width=4)
             self.canvas.create_rectangle(
                 projectile.x - 4,
                 projectile.y - 3,
                 projectile.x + 4,
                 projectile.y + 3,
-                fill="#22252a",
+                fill="#fff59e",
                 outline="#050607",
             )
         if self.state not in {"game_over", "score_entry", "score_saved"}:
@@ -981,25 +1067,7 @@ class PlaneGame:
         self.draw()
 
     def _draw_sky(self):
-        for y in range(0, self._height, 4):
-            amount = y / max(self._height, 1)
-            red = round(193 + (229 - 193) * amount)
-            green = round(229 + (244 - 229) * amount)
-            blue = round(249 + (250 - 249) * amount)
-            sky_color = f"#{red:02x}{green:02x}{blue:02x}"
-            sky_color = self._blend_color(sky_color, "#59636f", self._storm_amount)
-            self.canvas.create_rectangle(
-                0,
-                y,
-                self._width,
-                y + 4,
-                fill=sky_color,
-                outline="",
-            )
-
-        sun_x = self._width - 92
-        sun_color = self._blend_color("#fff0a8", "#818991", self._storm_amount)
-        self.canvas.create_oval(sun_x - 27, 72, sun_x + 27, 126, fill=sun_color, outline="")
+        scenery.landscape(self)
         cloud_rows = ((118, 0.75), (188, 1.0), (260, 0.8), (332, 1.0), (404, 0.7), (478, 0.9))
         cloud_period = self._width + 180
         for index, (base_y, scale) in enumerate(cloud_rows):
@@ -1082,6 +1150,9 @@ class PlaneGame:
         )
 
     def _draw_hud(self):
+        self.canvas.create_rectangle(12,12,222,111,fill="#e6f4ff",outline="#ffffff",width=2)
+        self.canvas.create_text(212,28,text=f"T{self.tier()}",anchor="e",fill="#425578",font=("Courier New",10,"bold"))
+        base = STARTING_HEALTH + self.level("Plating", "Bulwark")
         self.canvas.create_text(
             24,
             20,
@@ -1095,7 +1166,7 @@ class PlaneGame:
             43,
             anchor="nw",
             text=f"HEALTH  {self.health}/{self.max_health}"
-                 + (f"  SHIELD +{self.health - STARTING_HEALTH}" if self.health > STARTING_HEALTH else ""),
+                 + (f"  SHIELD +{self.health - base}" if self.health > base else ""),
             fill="#354356",
             font=("Courier New", 9, "bold"),
         )
@@ -1106,7 +1177,7 @@ class PlaneGame:
             fill="#e5e9ec", outline="#ffffff",
         )
         health_fill = health_width * self.health / self.max_health
-        base_fill = health_width * min(self.health, STARTING_HEALTH) / self.max_health
+        base_fill = health_width * min(self.health, base) / self.max_health
         if base_fill > 0:
             self.canvas.create_rectangle(
                 24, health_top, 24 + base_fill, health_top + 10,
@@ -1151,12 +1222,14 @@ class PlaneGame:
                 self._width / 2,
                 self._height - 17,
                 anchor="s",
-                text="  |  ".join(active_effects),
+                text="  |  ".join(active_effects), width=self._width-40,
                 fill="#354356",
                 font=("Courier New", 9, "bold"),
             )
         if self._game_mode == "boss_battle" and self._boss is None and self._boss_intermission_remaining > 0:
             next_boss = BOSS_TYPES[self._boss_index].upper()
+            self.canvas.create_rectangle(self._width/2-110,14,self._width/2+110,43,
+                                         fill="#e6f4ff",outline="#ffffff")
             self.canvas.create_text(
                 self._width / 2, 20, anchor="n",
                 text=f"{next_boss} IN {math.ceil(self._boss_intermission_remaining)}s",
@@ -1175,11 +1248,11 @@ class PlaneGame:
         boss = self._boss
         if boss is None:
             return
-        boss_color = {"heavy": "#f28fad", "fast": "#82c9e8", "battle": "#9e78c4"}[boss.kind]
+        boss_color = BOSSES[boss.kind].color
         boss_balloon = Balloon(boss.x, boss.y, boss.radius, 0, 0, boss_color)
         self._draw_balloon(boss_balloon)
-        boss_name = {"heavy": "HEAVY", "fast": "FAST", "battle": "BATTLE"}[boss.kind]
-        self.canvas.create_text(boss.x, boss.y, text=boss_name, fill="#ffffff", font=("Courier New", 12, "bold"))
+        boss_name = boss.kind.upper()
+        scenery.regalia(self, boss)
 
         crown_y = boss.y - boss.radius - 32 + math.sin(self._world_time * 3) * 4
         self.canvas.create_polygon(
@@ -1205,19 +1278,21 @@ class PlaneGame:
 
         bar_width = 126
         bar_left = boss.x - bar_width / 2
-        bar_top = max(60, boss.y - boss.radius - 35)
+        bar_top = max(42, boss.y - boss.radius - 57)
+        self.canvas.create_rectangle(bar_left-17, bar_top-22, bar_left+bar_width+17,bar_top+9,
+                                     fill="#273354",outline="#fff0b8")
         self.canvas.create_text(
             boss.x,
             bar_top - 11,
-            text=f"{boss_name} BALLOON  {boss.health}",
-            fill="#354356",
+            text=f"{self._boss_index+1}/13 {boss_name}  {boss.health}",
+            fill="#ffffff",
             font=("Courier New", 8, "bold"),
         )
         self.canvas.create_rectangle(bar_left, bar_top, bar_left + bar_width, bar_top + 7, fill="#e3d7f2", outline="")
         self.canvas.create_rectangle(
             bar_left,
             bar_top,
-            bar_left + bar_width * boss.health / {"heavy": 12, "fast": 14, "battle": 45}[boss.kind],
+            bar_left + bar_width * boss.health / BOSSES[boss.kind].hp,
             bar_top + 7,
             fill="#a67dc9",
             outline="",
@@ -1284,6 +1359,7 @@ class PlaneGame:
             fill="#fff9f7",
             outline="",
         )
+        scenery.decorate(self, balloon)
         if balloon.kind == "metal":
             self.canvas.create_polygon(
                 x - radius * 0.78, y - radius * 0.12,
@@ -1337,7 +1413,7 @@ class PlaneGame:
             fill=power_up.color, outline="#ffffff", width=2,
         )
         icon = {"double_shot": "2x", "triple_shot": "3x", "rapid_fire": "R",
-                "extra_heart": "♥", "speed_boost": "S"}[pickup.key]
+                "extra_heart": "♥", "speed_boost": "S", "plasma": "P", "charge": "+", "tractor": "M", "barrier": "B"}[pickup.key]
         self.canvas.create_text(
             pickup.x, pickup.y, text=icon,
             fill="#ffffff" if pickup.key != "extra_heart" else "#1976b9",
@@ -1346,31 +1422,10 @@ class PlaneGame:
 
     def _draw_plane(self):
         x, y = self.plane_x, self.plane_y
-        body = "#55a9d8"
-        wing = "#8c6eb5" if self.power_ups.is_active("speed_boost") else "#397da9"
-        cockpit = "#fff0a8"
-
-        def block(center_x, center_y, width, height, color, outline=""):
-            self.canvas.create_rectangle(
-                center_x - width / 2,
-                center_y - height / 2,
-                center_x + width / 2,
-                center_y + height / 2,
-                fill=color,
-                outline=outline,
-            )
-
-        block(x, y, 28, 10, body, "#ffffff")
-        block(x, y, 12, 26, wing)
-        block(x + 17, y, 8, 6, body)
-        block(x + 5, y, 7, 6, cockpit)
-        block(x - 13, y, 6, 14, wing)
-        if self.power_ups.is_active("triple_shot") or self.power_ups.is_active("double_shot"):
-            offsets = (-14, 0, 14) if self.power_ups.is_active("triple_shot") else (-8, 8)
-            for offset in offsets:
-                block(x + 22, y + offset, 5, 4, "#f3ad7b")
+        scenery.engine(self)
+        aircraft(self.canvas, x, y, self.parts)
         if self.power_ups.is_active("rapid_fire"):
-            block(x - 21, y, 5, 8, "#f5d76e")
+            self.canvas.create_line(x-23,y,x-42,y,fill="#ff9547",width=5)
 
     def _draw_overlay(self, title, subtitle, buttons):
         self.canvas.create_rectangle(
